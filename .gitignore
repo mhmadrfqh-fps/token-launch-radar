@@ -1,1 +1,2 @@
+# Build output: main.ts regenerates out/ on every run, so it stays out of git.
 out/

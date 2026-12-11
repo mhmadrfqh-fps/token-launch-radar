@@ -1,4 +1,4 @@
-// Token Radar, model radar-2. Runs on Node 22 with the standard library only.
+// Token Radar, model radar-3. Runs on Node 22 with the standard library only.
 //
 // What it does, in order: read the sealed snapshot (from /input/snapshot.json, or --input
 // <file|dir>), score every pre-token protocol with lib/model.ts, refuse a board the gate would

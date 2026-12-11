@@ -1,9 +1,16 @@
-// Token Radar's model, version radar-2: one sealed snapshot in, one ranked board out.
+// Token Radar's model, version radar-3: one sealed snapshot in, one ranked board out.
 //
-// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds the
-// early radar: pre-token protocols below the watchlist floor, by TVL. A protocol is pre-token when its
-// snapshot entry records no token (no market cap, no CoinGecko id, no symbol). Live-token protocols
-// are kept apart and shown with the market's own values, never mixed into the ranked board.
+// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds
+// the early radar: every other pre-token protocol below the watchlist floor the snapshot's own
+// rule keeps, by TVL. A protocol is pre-token when its snapshot entry records no token (no
+// market cap, no CoinGecko id, no symbol) — and it ranks only when the snapshot's own rule also
+// keeps it: not an exchange, not a versioned pool, not a bridge, canonical bridge, liquid
+// staking, liquid restaking or restaked-BTC product, its name carrying no whole word wrapped,
+// staked or staking and beginning with no exchange's name. That is the rule the snapshot's
+// watchlist itself was built with, so the board never ranks a wrapped or staked product of a
+// token that already trades (WBTC, Binance staked ETH and USDT0 stay out) as if its token were
+// still to come. Live-token protocols are kept apart and shown with the market's own values,
+// never mixed into the ranked board.
 //
 // Implied value follows only from the snapshot's own figures — TVL, seven-day growth, age with no
 // token, and how many chains the protocol runs on. No protocol name is ever special-cased: the same
@@ -18,7 +25,9 @@
 //   implied    = max(1, round(tvl_usd x tier x growthMult x maturity x chains))
 //
 // A farm plan is derived from the protocol's own record (category, chains, TVL, age), never from a
-// hand-written list of names: six steps, each with what it costs and how long it takes.
+// hand-written list of names: six steps, each with what it costs and how long it takes, and the
+// weekly action, the claim check and the log all vary with the protocol's own category, age and
+// chain, so two protocols' plans are rarely the same plan.
 
 /** One protocol entry of the snapshot: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -82,10 +91,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
-
-/** How many pre-token protocols below the watchlist floor the early radar carries, by TVL. */
-export const EARLY_ROWS = 160;
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -231,10 +237,26 @@ export function isPreToken(p: SnapshotProtocol): boolean {
   return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
 }
 
-/** Whether a protocol is one the board may rank: pre-token, not an exchange, not a versioned pool. */
+/** Whether a protocol is one the board may rank: pre-token, and kept by the snapshot's own
+ * rule for what counts as pre-token — not an exchange, not a versioned pool, not a bridge,
+ * canonical bridge, liquid staking, liquid restaking or restaked-BTC product, its name carrying
+ * no whole word wrapped, staked or staking and beginning with no exchange's name. The rule is
+ * the one the snapshot's watchlist was built with, so a wrapped or staked product of a token
+ * that already trades never ranks as if its token were still to come. */
 export function isRankable(p: SnapshotProtocol): boolean {
-  return isPreToken(p) && p.category !== 'CEX' && !VERSIONED_NAME.test(p.name);
+  if (!isPreToken(p) || p.category === 'CEX' || VERSIONED_NAME.test(p.name)) return false;
+  if (RANK_EXCLUDED_CATEGORIES.has(p.category ?? '')) return false;
+  if (/\b(wrapped|staked|staking)\b/i.test(p.name)) return false;
+  return !EXCHANGE_PREFIXES.some((prefix) => p.name.startsWith(prefix));
 }
+
+/** The categories the snapshot's own rule leaves off the watchlist. */
+const RANK_EXCLUDED_CATEGORIES = new Set([
+  'Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC',
+]);
+
+/** Exchange names the snapshot's own rule refuses at the start of a protocol's name. */
+const EXCHANGE_PREFIXES = ['Binance', 'Coinbase', 'Bybit', 'Kraken', 'Bitget', 'OKX', 'Bitfinex', 'Gemini'];
 
 /** Index the snapshot's protocols by slug for the watchlist lookup. */
 function indexBySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
@@ -253,12 +275,12 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     const found = index.get(slug);
     if (found !== undefined) chosen.set(slug, found);
   }
-  // The early radar: pre-token protocols below the watchlist floor, by TVL, capped. A chosen
-  // protocol stays chosen; the early rows only ever add.
+  // The early radar: every rankable pre-token protocol below the watchlist floor, by TVL —
+  // no cap, so the board ranks all of them instead of the biggest few. A chosen protocol
+  // stays chosen; the early rows only ever add.
   const early = snapshot.protocols
     .filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd)
-    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
-    .slice(0, EARLY_ROWS);
+    .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   for (const p of early) chosen.set(p.slug, p);
 
   const scored = [...chosen.values()].map((p) => ({ protocol: p, value: impliedValue(p, snapshot.as_of, model) }));
@@ -352,18 +374,48 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
 }
 
 /**
+ * The week's one qualifying action, picked from the protocol's own category the way the main
+ * action is: a lender borrows and repays, a DEX swaps, a staker restakes. The table reads the
+ * category's words, never a protocol's name.
+ */
+function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  const table: Array<[string[], string]> = [
+    [['lend', 'cdp', 'collateral', 'money market'], `Borrow a small amount against your deposit on ${name} and repay it the same week, so the position shows use on both sides.`],
+    [['dex', 'amm', 'yield', 'leveraged farm'], `Swap a small amount through ${name}'s pool on ${chain} and add a little liquidity, so the week shows a trade and a deposit.`],
+    [['bridge'], `Bridge a small amount to ${chain} and back through ${name}'s own route, and use the bridged funds once.`],
+    [['staking', 'restak', 'liquid staking'], `Claim the week's staking rewards on ${name} and restake them, so the position compounds on record.`],
+    [['perpetual', 'derivative', 'options'], `Close the week's trade on ${name} and open one small fresh position, so the book shows steady use.`],
+    [['prediction'], `Settle one market position on ${name} and open another small one.`],
+    [['curator', 'allocator', 'vault', 'index'], `Check ${name}'s vault allocation on ${chain} and top it up a little when the strategy changes.`],
+    [['stable'], `Mint or redeem a small amount of the stable asset through ${name} on ${chain} to keep the position active.`],
+    [['rwa'], `Check the yield accrued on ${name}'s asset on ${chain} and leave it compounding.`],
+    [['insurance'], `Confirm the cover from ${name} stays active and renew it before it lapses.`],
+    [['launchpad'], `Vote in the week's sale or governance poll on ${name} and join one allocation.`],
+  ];
+  for (const [words, action] of table) {
+    if (words.some((w) => c.includes(w))) return action;
+  }
+  return `Do one qualifying action every week — a deposit, a borrow, a swap or a vote — and look at the protocol's points page after each one.`;
+}
+
+/**
  * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived from
- * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names.
+ * the protocol's own record (category, chains, TVL, age), never from a hand-written list of names:
+ * the opening wallet, the weekly action, the claim check and the log all vary with the protocol's
+ * own chain, category and age, so two protocols rarely share a plan.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = firstChain(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const action = actionFor(p, capital, chain);
+  const young = age !== null && age < 180;
   return [
     {
-      text: `Open a fresh wallet for this farm alone, fund it with only what you plan to use, and store its seed phrase offline.`,
-      cost: 'under $3 of gas for the first transaction',
+      text: `Open a fresh wallet for this farm alone, fund it with only what you plan to use on ${chain}, and store its seed phrase offline.`,
+      cost: `under $3 of gas for the first transaction on ${chain}`,
       time: '5 minutes',
     },
     {
@@ -372,7 +424,7 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text: `Do one qualifying action every week — a deposit, a borrow, a swap or a vote — and look at the protocol's points page after each one.`,
+      text: weeklyActionFor(p, chain),
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
@@ -382,12 +434,14 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: `${hold} days`,
     },
     {
-      text: `Before withdrawing, open the protocol's own points or rewards page and claim only through the link it publishes — never through a link sent to you.`,
+      text: young
+        ? `Young protocols change their points rules often: re-read ${p.name}'s rewards page every week, and claim only through the link it publishes — never through a link sent to you.`
+        : `Before withdrawing, open the protocol's own points or rewards page and claim only through the link it publishes — never through a link sent to you.`,
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
     {
-      text: `Log the wallet, the dates and every transaction hash, and set a monthly reminder to check eligibility again.`,
+      text: `Log the wallet, the dates and every transaction hash on ${chain}'s explorer, and set a monthly reminder to check eligibility again.`,
       cost: 'nothing but the log',
       time: '5 minutes',
     },

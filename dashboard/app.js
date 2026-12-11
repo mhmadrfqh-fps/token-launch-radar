@@ -136,17 +136,42 @@
     if (s.length < 20) s = s + " Keep the position and re-check the protocol's own page.";
     return s;
   }
+  function weeklyActionText(p, chain) {
+    var c = (p.category || '').toLowerCase();
+    var name = p.name;
+    var table = [
+      [['lend', 'cdp', 'collateral', 'money market'], 'Borrow a small amount against your deposit on ' + name + ' and repay it the same week, so the position shows use on both sides.'],
+      [['dex', 'amm', 'yield', 'leveraged farm'], 'Swap a small amount through ' + name + "'s pool on " + chain + ' and add a little liquidity, so the week shows a trade and a deposit.'],
+      [['bridge'], 'Bridge a small amount to ' + chain + " and back through " + name + "'s own route, and use the bridged funds once."],
+      [['staking', 'restak', 'liquid staking'], 'Claim the ' + "week's staking rewards on " + name + ' and restake them, so the position compounds on record.'],
+      [['perpetual', 'derivative', 'options'], 'Close the ' + "week's trade on " + name + ' and open one small fresh position, so the book shows steady use.'],
+      [['prediction'], 'Settle one market position on ' + name + ' and open another small one.'],
+      [['curator', 'allocator', 'vault', 'index'], 'Check ' + name + "'s vault allocation on " + chain + ' and top it up a little when the strategy changes.'],
+      [['stable'], 'Mint or redeem a small amount of the stable asset through ' + name + ' on ' + chain + ' to keep the position active.'],
+      [['rwa'], 'Check the yield accrued on ' + name + "'s asset on " + chain + ' and leave it compounding.'],
+      [['insurance'], 'Confirm the cover from ' + name + ' stays active and renew it before it lapses.'],
+      [['launchpad'], 'Vote in the ' + "week's sale or governance poll on " + name + ' and join one allocation.']
+    ];
+    for (var i = 0; i < table.length; i++) {
+      var words = table[i][0];
+      for (var j = 0; j < words.length; j++) {
+        if (c.indexOf(words[j]) >= 0) return table[i][1];
+      }
+    }
+    return 'Do one qualifying action every week — a deposit, a borrow, a swap or a vote — and look at the protocol' + "'s points page after each one.";
+  }
   function farmPlan(p) {
     var chain = mainChain(p);
     var capital = stakeSize(p);
     var hold = holdFor(p.age_days);
+    var young = p.age_days !== null && p.age_days !== undefined && p.age_days < 180;
     return [
-      { text: 'Open a fresh wallet for this farm alone, fund it with only what you plan to use, and store its seed phrase offline.', cost: 'under $3 of gas for the first transaction', time: '5 minutes' },
+      { text: 'Open a fresh wallet for this farm alone, fund it with only what you plan to use on ' + chain + ', and store its seed phrase offline.', cost: 'under $3 of gas for the first transaction on ' + chain, time: '5 minutes' },
       { text: actionText(p, capital, chain), cost: '$' + capital + ' of capital and about $' + (capital >= 150 ? 8 : 4) + ' of gas', time: '15 minutes to set up' },
-      { text: "Do one qualifying action every week — a deposit, a borrow, a swap or a vote — and look at the protocol's points page after each one.", cost: 'about $2 of gas a week', time: '10 minutes a week' },
+      { text: weeklyActionText(p, chain), cost: 'about $2 of gas a week', time: '10 minutes a week' },
       { text: 'Keep the position open for at least ' + hold + ' days, so the activity lands in more than one snapshot.', cost: 'the $' + capital + ' stays in the position', time: hold + ' days' },
-      { text: "Before withdrawing, open the protocol's own points or rewards page and claim only through the link it publishes — never through a link sent to you.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
-      { text: 'Log the wallet, the dates and every transaction hash, and set a monthly reminder to check eligibility again.', cost: 'nothing but the log', time: '5 minutes' }
+      { text: young ? 'Young protocols change their points rules often: re-read ' + p.name + "'s rewards page every week, and claim only through the link it publishes — never through a link sent to you." : "Before withdrawing, open the protocol's own points or rewards page and claim only through the link it publishes — never through a link sent to you.", cost: 'no fee to check, and never pay to claim', time: '10 minutes' },
+      { text: 'Log the wallet, the dates and every transaction hash on ' + chain + "'s explorer, and set a monthly reminder to check eligibility again.", cost: 'nothing but the log', time: '5 minutes' }
     ].map(joinStep);
   }
 
@@ -215,7 +240,7 @@
     return node('section', { class: 'lede' },
       node('div', null,
         node('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-        node('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor. Implied value is a model, not a promise: it says what a token would be worth if the protocol kept its record, not whether one comes.' })
+        node('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record, kept by the snapshot' + "'s own rule. The early radar adds " + DATA.early_size + ' more pre-token protocols below that floor that the same rule keeps — no wrapped, staked or bridged product of a token that already trades. Implied value is a model, not a promise: it says what a token would be worth if the protocol kept its record, not whether one comes.' })
       ),
       node('div', { class: 'facts' },
         node('div', { class: 'fact' }, node('span', { text: 'Watchlist covered' }), node('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
@@ -359,7 +384,7 @@
       node('h2', { text: 'How implied value is computed' }),
       node('p', { class: 'sub', text: 'Every row is scored by one function of the snapshot figures. No protocol name is special-cased, and no row is hand-picked.' }),
       node('div', { class: 'formula', text: formula }),
-      node('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Smaller protocols score a higher multiple per TVL dollar, because a launch has more headroom there; running on more chains adds a little, up to five extra chains. The early radar is every pre-token protocol below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown.' }),
+      node('p', { class: 'sub', text: 'TVL and seven-day growth come from the snapshot. Age is the time since the protocol was first listed, the best record of how long it has run with no token; an unlisted age uses ' + m.unknown_age_days + ' days. Smaller protocols score a higher multiple per TVL dollar, because a launch has more headroom there; running on more chains adds a little, up to five extra chains. A protocol ranks only when it records no token, is not an exchange, carries no version marker, and is neither a bridge nor a liquid-staking or restaking product, nor named like one — the snapshot' + "'s own rule for what counts as pre-token. The early radar is every other protocol that rule keeps below the watchlist floor, by TVL, and the live-token protocols are set aside with their market caps shown." }),
       node('h2', { text: 'Model sandbox' }),
       node('p', { class: 'sub', text: 'Move a slider to see what the board would look like under a different model. This changes the page only, never the board underneath.' }),
       node('div', { class: 'sandbox' },
